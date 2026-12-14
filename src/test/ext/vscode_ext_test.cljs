@@ -1,7 +1,7 @@
 (ns ext.vscode-ext-test
   (:require [cljs.test :refer-macros [deftest testing is]]
             [clojure.string :as s]
-            ["fs" :refer [existsSync lstatSync mkdirSync readFileSync readlinkSync rmSync symlinkSync writeFileSync]]
+            ["fs" :refer [chmodSync existsSync lstatSync mkdirSync readFileSync readlinkSync rmSync symlinkSync writeFileSync]]
             ["os" :refer [tmpdir]]
             ["path" :refer [join]]
             [ext.vscode-ext :as vext]))
@@ -132,8 +132,18 @@
 ;; extensions-dir
 ;; ---------------------------------------------------------------------------
 
+(defn- mk-install!
+  "Create <root>/extensions/<ext-dir-name> plus an extensions.json manifest in
+  <root>/extensions, and return the extension's install path."
+  [root ext-dir-name]
+  (let [exts   (join root "extensions")
+        ext-p  (join exts ext-dir-name)]
+    (mkdirSync ext-p #js {:recursive true})
+    (writeFileSync (join exts "extensions.json") "[]")
+    ext-p))
+
 (deftest extensions-dir-test
-  (testing "local VS Code session uses ~/.vscode/extensions"
+  (testing "local VS Code session without extension path uses ~/.vscode/extensions"
     (is (s/ends-with? (vext/extensions-dir {:app-name "Visual Studio Code"})
                        (join ".vscode" "extensions"))))
   (testing "local Codium session uses ~/.vscode-oss/extensions"
@@ -149,6 +159,33 @@
                                             :extension-scheme "file"
                                             :app-name         "Visual Studio Code"})
                        (join ".vscode" "extensions"))))
+  (testing "extension installed in a scanned dir (has extensions.json) resolves to that dir"
+    (let [base      (tmpdir!)
+          ext-path  (mk-install! base "arrterian.nix-env-selector-1.3.2")]
+      (try
+        (is (= (join base "extensions")
+               (vext/extensions-dir {:extension-path   ext-path
+                                     :extension-scheme "file"
+                                     :app-name         "Visual Studio Code"})))
+        (finally (rm! base)))))
+  (testing "extension bundle passed via --extensions-dir (nix store) resolves to the bundle's extensions dir"
+    (let [base      (tmpdir!)
+          ext-path  (mk-install! (join base "store-bundle" "share" "vscode") "arrterian.nix-env-selector")]
+      (try
+        (is (= (join base "store-bundle" "share" "vscode" "extensions")
+               (vext/extensions-dir {:extension-path   ext-path
+                                     :extension-scheme "file"
+                                     :app-name         "Visual Studio Code"})))
+        (finally (rm! base)))))
+  (testing "remote session with extensions.json present resolves to the vscode-server dir"
+    (let [base     (tmpdir!)
+          ext-path (mk-install! (join base ".vscode-server") "arrterian.nix-env-selector-1.3.2")]
+      (try
+        (is (= (join base ".vscode-server" "extensions")
+               (vext/extensions-dir {:extension-path   ext-path
+                                     :extension-scheme "vscode-remote"
+                                     :app-name         "Visual Studio Code"})))
+        (finally (rm! base)))))
   (testing "NIX_ENV_SELECTOR_EXTENSIONS_DIR overrides everything"
     (aset js/process.env vext/extensions-dir-env-var "/custom/ext-dir")
     (try
@@ -158,3 +195,53 @@
                                    :app-name         "Visual Studio Code"})))
       (finally
         (js-delete js/process.env vext/extensions-dir-env-var)))))
+
+;; ---------------------------------------------------------------------------
+;; version-newer? / shadowed-copies
+;; ---------------------------------------------------------------------------
+
+(deftest version-newer?-test
+  (is (vext/version-newer? "2.8.10" "2.8.3"))
+  (is (not (vext/version-newer? "2.8.3" "2.8.10")))
+  (is (vext/version-newer? "1.0.1" "1.0"))
+  (is (not (vext/version-newer? "1.0" "1.0")))
+  (is (not (vext/version-newer? "2.8.3" "2.8.3"))))
+
+(deftest shadowed-copies-test
+  (let [base    (tmpdir!)
+        store   (mk-store! (join base "store") ["a.one"])
+        ext-dir (join base "extensions")
+        desired (join store "share" "vscode" "extensions" "a.one")]
+    (try
+      (writeFileSync (join desired "package.json") "{\"version\":\"1.0.0\"}")
+      (mkdirSync ext-dir #js {:recursive true})
+      (doseq [[d v] [["a.one-2.0.0" "2.0.0"]   ; newer marketplace copy: shadows
+                     ["a.one-0.5.0" "0.5.0"]   ; older: does not shadow
+                     ["b.two-9.9.9" "9.9.9"]]] ; different id: ignored
+        (let [p (join ext-dir d)]
+          (mkdirSync p #js {:recursive true})
+          (writeFileSync (join p "package.json") (str "{\"version\":\"" v "\"}"))))
+      (is (= [{:name "a.one-2.0.0" :version "2.0.0"}]
+             (vext/shadowed-copies ext-dir "a.one" desired)))
+      (finally
+        (rm! base)))))
+
+;; ---------------------------------------------------------------------------
+;; read-only extensions dir
+;; ---------------------------------------------------------------------------
+
+(deftest sync-extensions!-readonly-test
+  (let [base  (tmpdir!)
+        store (mk-store! (join base "store") ["a.one"])
+        ro    (join base "ro" "extensions")]
+    (mkdirSync ro #js {:recursive true})
+    (chmodSync ro 8r555)
+    (try
+      (let [e (try (vext/sync-extensions! [store] ro)
+                   (catch :default e e))]
+        (is (some? e))
+        (is (:readonly? (ex-data e)))
+        (is (= ro (:dir (ex-data e)))))
+      (finally
+        (chmodSync ro 8r755)
+        (rm! base)))))

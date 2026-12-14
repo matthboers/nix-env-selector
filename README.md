@@ -147,9 +147,18 @@ also trigger it manually with the `Nix-Env: Sync VS Code extensions from flake`
 command. A window reload is required for VS Code to activate the new extensions.
 
 The target directory is resolved as follows: `$NIX_ENV_SELECTOR_EXTENSIONS_DIR`
-if set, else the extension's own install location in remote sessions
-(`~/.vscode-server/extensions`), else the app default (`~/.vscode-oss/extensions`
-for VSCodium, `~/.vscode/extensions` otherwise).
+if set, else the directory the extension itself is installed in when that
+directory contains an `extensions.json` manifest — this covers normal installs
+(`~/.vscode/extensions`), remote sessions (`~/.vscode-server/extensions`), and
+nix-store extension bundles passed via `--extensions-dir` (e.g. nixpkgs
+`vscode-with-extensions`), else the app default (`~/.vscode-oss/extensions`
+for VSCodium, `~/.vscode/extensions` otherwise). If the resolved directory
+is not writable (for example a `--extensions-dir` pointing into the read-only
+nix store), the sync fails with a clear error instead of writing to a directory
+VS Code does not scan — in that setup, declare the flake's extensions in your
+VS Code nix expression instead. Note that VS Code keeps only the highest
+version per extension id: if a marketplace copy `<id>-<version>` newer than the
+flake's copy is installed, the sync logs a warning, because that copy will win.
 
 
 ## Development

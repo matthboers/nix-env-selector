@@ -327,8 +327,11 @@
                                           :extension-scheme (.. ctx -extensionUri -scheme)
                                           :app-name         vscode-env/app-name})})
                       (catch :default e
-                        (logger/error "Failed to sync flake VS Code extensions" e)
-                        (w/show-error-notification (-> l/lang :notification :ext-sync-error))
+                        (if (-> e ex-data :readonly?)
+                          (do (logger/error "VS Code extensions directory is read-only" e)
+                              (w/show-error-notification (-> l/lang :notification :ext-sync-readonly)))
+                          (do (logger/error "Failed to sync flake VS Code extensions" e)
+                              (w/show-error-notification (-> l/lang :notification :ext-sync-error))))
                         nil))]
         (when (and notify? summary)
           (let [n (+ (count (:added summary))
