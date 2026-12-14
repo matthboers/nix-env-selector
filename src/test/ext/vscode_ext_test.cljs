@@ -245,3 +245,61 @@
       (finally
         (chmodSync ro 8r755)
         (rm! base)))))
+
+;; ---------------------------------------------------------------------------
+;; writable? / sync-to-target!
+;; ---------------------------------------------------------------------------
+
+(deftest writable?-test
+  (let [base (tmpdir!)]
+    (mkdirSync base #js {:recursive true})
+    (try
+      (is (vext/writable? base))
+      (is (vext/writable? (join base "does-not-exist-yet")))
+      (chmodSync base 8r555)
+      (is (not (vext/writable? base)))
+      (is (not (vext/writable? (join base "sub"))))
+      (finally
+        (chmodSync base 8r755)
+        (rm! base)))))
+
+(deftest sync-to-target!-writable-test
+  (let [base     (tmpdir!)
+        store    (mk-store! (join base "store") ["b.two"])
+        scanned  (join base "scanned")
+        fallback (join base "fallback")]
+    (try
+      (let [s (vext/sync-to-target! (vext/extension-dirs store) scanned fallback)]
+        (is (= scanned (:scanned s) (:target s)))
+        (is (= ["b.two"] (:added s)))
+        (is (= (join store "share" "vscode" "extensions" "b.two")
+               (readlinkSync (join scanned "b.two")))))
+      (finally
+        (rm! base)))))
+
+(deftest sync-to-target!-readonly-mirror-test
+  (let [base     (tmpdir!)
+        store    (mk-store! (join base "store") ["b.two"])
+        ext-a    (mk-store! (join base "store-a") ["a.one"])
+        bundle   (join base "bundle" "extensions")
+        fallback (join base "mirror")]
+    (mkdirSync bundle #js {:recursive true})
+    (writeFileSync (join bundle "extensions.json") "[]")
+    (symlinkSync (get (vext/extension-dirs ext-a) "a.one") (join bundle "a.one"))
+    (chmodSync bundle 8r555)
+    (try
+      (let [s (vext/sync-to-target! (vext/extension-dirs store) bundle fallback)]
+        (is (= bundle (:scanned s)))
+        (is (= fallback (:target s)))
+        (is (= #{"a.one" "b.two"} (set (:added s))))
+        ;; bundle entries are mirrored, extensions.json is not
+        (is (= (join bundle "a.one") (readlinkSync (join fallback "a.one"))))
+        (is (= (join store "share" "vscode" "extensions" "b.two")
+               (readlinkSync (join fallback "b.two"))))
+        (is (not (existsSync (join fallback "extensions.json"))))
+        ;; re-run is a no-op
+        (let [s2 (vext/sync-to-target! (vext/extension-dirs store) bundle fallback)]
+          (is (= [] (:added s2) (:updated s2) (:removed s2) (:skipped s2)))))
+      (finally
+        (chmodSync bundle 8r755)
+        (rm! base)))))

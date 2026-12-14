@@ -307,10 +307,33 @@
 ;; Flake VS Code extensions
 ;; ---------------------------------------------------------------------------
 
+(defn- relaunch-command
+  "Shell command that starts VS Code with the writable mirror dir as the scanned
+  extensions dir (a trailing --extensions-dir overrides the nixpkgs wrapper's
+  store-bundle flag) and reopens the workspace."
+  [target-dir workspace-root]
+  (str "code --extensions-dir " target-dir
+       (when (not-empty workspace-root) (str " \"" workspace-root "\""))))
+
+(defn- show-mirrored-dialog
+  "The scanned extensions dir is read-only; the flake's extensions were linked
+  into the writable mirror dir instead. Offer the relaunch command."
+  [target-dir workspace-root]
+  (let [cmd        (relaunch-command target-dir workspace-root)
+        copy-label (-> l/lang :label :action-copy-relaunch)
+        msg        (str (-> l/lang :notification :ext-sync-mirrored) " `" cmd "`")]
+    (logger/info (str "Mirrored flake extensions into " target-dir "; relaunch with: " cmd))
+    (->> (w/show-notification msg [copy-label])
+         (p/mapcat #(when (= copy-label %)
+                      (vscode-env/clipboard-write cmd)
+                      (logger/info "Copied relaunch command to clipboard"))))))
+
 (defn sync-flake-extensions!
   "Build the flake output named by `flake-extensions-attr` and link the
-  extensions into the VS Code user extensions dir. Only runs in flake mode.
-  When notify? is true and something changed, prompts to reload the window.
+  extensions into the VS Code user extensions dir (or a writable mirror when
+  that dir is read-only — see ext.vscode-ext/sync-to-target!). Only runs in
+  flake mode. When notify? is true and something changed, prompts to reload
+  the window (or offers the relaunch command when mirrored).
   Returns the sync summary map, or nil when not applicable or failed."
   [ctx notify?]
   (let [cfg @config]
@@ -319,13 +342,12 @@
              (not-empty (:flake-extensions-attr cfg)))
       (let [summary (try
                       (vext/sync-flake-extensions
-                       {:nix-bin        (:nix-shell-path cfg)
-                        :dir            (dirname (:nix-file cfg))
-                        :attr           (:flake-extensions-attr cfg)
-                        :extensions-dir (vext/extensions-dir
-                                         {:extension-path   (.-extensionPath ctx)
-                                          :extension-scheme (.. ctx -extensionUri -scheme)
-                                          :app-name         vscode-env/app-name})})
+                       {:nix-bin          (:nix-shell-path cfg)
+                        :dir              (dirname (:nix-file cfg))
+                        :attr             (:flake-extensions-attr cfg)
+                        :extension-path   (.-extensionPath ctx)
+                        :extension-scheme (.. ctx -extensionUri -scheme)
+                        :app-name         vscode-env/app-name})
                       (catch :default e
                         (if (-> e ex-data :readonly?)
                           (do (logger/error "VS Code extensions directory is read-only" e)
@@ -337,8 +359,14 @@
           (let [n (+ (count (:added summary))
                      (count (:updated summary))
                      (count (:removed summary)))]
-            (if (pos? n)
+            (cond
+              (not= (:target summary) (:scanned summary))
+              (show-mirrored-dialog (:target summary) (:workspace-root cfg))
+
+              (pos? n)
               (show-reload-dialog (-> l/lang :notification :ext-applied))
+
+              :else
               (w/show-notification (-> l/lang :notification :ext-up-to-date) []))))
         summary)
       (do (logger/info "Flake extension sync not applicable (flake mode off or flakeExtensionsAttr empty)")

@@ -128,23 +128,22 @@
                             {:name entry :version v}))))))
             (readdirSync extensions-dir)))))
 
-(defn sync-extensions!
-  "Link every extension found in store-paths into extensions-dir.
+(defn- sync-entries!
+  "Link entries (map of extension dir name -> absolute path) into
+  extensions-dir.
 
   Only symlinks whose target starts with managed-prefix (\"/nix/store\" by
   default) are managed: a real file/dir that already exists under the same
   name is left untouched (reported :skipped), and stale managed symlinks are
   removed. Returns a summary map with :added, :updated, :removed and
   :skipped name vectors."
-  ([store-paths extensions-dir]
-   (sync-extensions! store-paths extensions-dir "/nix/store"))
-  ([store-paths extensions-dir managed-prefix]
-   (ensure-writable! extensions-dir)
-   (let [desired       (into {} (mapcat extension-dirs) store-paths)
-         desired-names (set (keys desired))]
-     (when-not (existsSync extensions-dir)
-       (mkdirSync extensions-dir #js {:recursive true}))
-     (let [existing (readdirSync extensions-dir)
+  [entries extensions-dir managed-prefix]
+  (ensure-writable! extensions-dir)
+  (let [desired       entries
+        desired-names (set (keys desired))]
+    (when-not (existsSync extensions-dir)
+      (mkdirSync extensions-dir #js {:recursive true}))
+    (let [existing (readdirSync extensions-dir)
            step   (fn [acc name]
                     (let [link-path (join extensions-dir name)
                           target    (get desired name)
@@ -188,7 +187,17 @@
                            (:name shadow) "\" (version " (:version shadow)
                            "); VS Code keeps the highest version per extension id, so the "
                            "flake's copy may not activate — remove the installed copy to use it")))
-       summary))))
+       summary)))
+
+(defn sync-extensions!
+  "Link every extension found in store-paths into extensions-dir. See
+  sync-entries! for the management semantics."
+  ([store-paths extensions-dir]
+   (sync-extensions! store-paths extensions-dir "/nix/store"))
+  ([store-paths extensions-dir managed-prefix]
+   (sync-entries! (into {} (mapcat extension-dirs) store-paths)
+                  extensions-dir
+                  managed-prefix)))
 
 ;; ---------------------------------------------------------------------------
 ;; Orchestration
@@ -203,6 +212,17 @@
   (and (not-empty dir)
        (existsSync (join dir "extensions.json"))))
 
+(defn app-default-dir
+  "The app-default user extensions dir: ~/.vscode-oss/extensions for Codium,
+  ~/.vscode/extensions otherwise. This is what an unwrapped VS Code scans, and
+  a writable fallback when the scanned dir is a read-only nix-store bundle."
+  [app-name]
+  (join (homedir)
+        (if (and (string? app-name) (s/includes? (s/lower-case app-name) "codium"))
+          ".vscode-oss"
+          ".vscode")
+        "extensions"))
+
 (defn extensions-dir
   "Resolve the directory VS Code scans for user-installed extensions.
   Priority:
@@ -215,8 +235,7 @@
      (--extensionDevelopmentPath pointing at a repo checkout) has no
      extensions.json next to it and falls through;
   3. remote sessions (vscode-remote scheme): dirname of the extension path;
-  4. the app-default user dir — ~/.vscode-oss/extensions for Codium,
-     ~/.vscode/extensions otherwise."
+  4. the app-default user dir (see app-default-dir)."
   [{:keys [extension-path extension-scheme app-name]}]
   (or (not-empty (aget js/process.env extensions-dir-env-var))
       (when (not-empty extension-path)
@@ -225,20 +244,66 @@
             parent)))
       (when (and (not-empty extension-path) (= "vscode-remote" extension-scheme))
         (dirname extension-path))
-      (join (homedir)
-            (if (and (string? app-name) (s/includes? (s/lower-case app-name) "codium"))
-              ".vscode-oss"
-              ".vscode")
-            "extensions")))
+      (app-default-dir app-name)))
+
+(defn writable?
+  "True when dir (or its nearest existing ancestor) allows writing."
+  [dir]
+  (try
+    (accessSync (nearest-existing dir) (.-W_OK constants))
+    true
+    (catch :default _ false)))
+
+(defn bundle-entries
+  "Map of entry name -> path for every extension entry in an extensions dir
+  (e.g. a read-only nix-store --extensions-dir bundle). extensions.json is
+  excluded — VS Code manages its own manifest in writable dirs."
+  [ext-dir]
+  (if (existsSync ext-dir)
+    (into {}
+          (keep (fn [name]
+                  (let [p (join ext-dir name)]
+                    (when (and (not= name "extensions.json")
+                               (existsSync p)
+                               (try (.isDirectory (statSync p))
+                                    (catch :default _ false)))
+                      [name p]))))
+          (readdirSync ext-dir))
+    {}))
+
+(defn sync-to-target!
+  "Link entries into the scanned extensions dir when it is writable; otherwise
+  into fallback (the app-default user dir), additionally merging in the
+  read-only scanned dir's own bundle entries so that relaunching VS Code with
+  --extensions-dir fallback keeps the bundle's extensions (including this
+  one). Returns the sync summary assoc'd with :scanned and :target."
+  [entries scanned fallback]
+  (let [target  (if (writable? scanned) scanned fallback)
+        entries (if (= target scanned)
+                  entries
+                  (merge (bundle-entries scanned) entries))]
+    (when (not= target scanned)
+      (logger/warn (str "VS Code extensions dir \"" scanned "\" is read-only; linking into \""
+                        target "\" instead. Relaunch VS Code with --extensions-dir \"" target
+                        "\" to activate the extensions.")))
+    (assoc (sync-entries! entries target "/nix/store")
+           :scanned scanned
+           :target  target)))
 
 (defn sync-flake-extensions
-  "Build `dir#attr` with nix and link the resulting extensions into
-  extensions-dir. Returns the sync summary map, or nil when dir/attr are empty
-  or the build produces no outputs."
-  [{:keys [nix-bin dir attr extensions-dir]}]
+  "Build `dir#attr` with nix and link the resulting extensions into the VS Code
+  extensions dir (see sync-to-target!). Returns the sync summary map (with
+  :scanned/:target), or nil when dir/attr are empty or the build produces no
+  outputs."
+  [{:keys [nix-bin dir attr extension-path extension-scheme app-name]}]
   (when (and (not-empty dir) (not-empty attr))
     (let [store-paths (build-flake-extensions nix-bin dir attr)]
       (if (empty? store-paths)
         (do (logger/warn (str "Flake attribute \"" attr "\" produced no build outputs"))
             nil)
-        (sync-extensions! store-paths extensions-dir)))))
+        (let [scanned (extensions-dir {:extension-path   extension-path
+                                       :extension-scheme extension-scheme
+                                       :app-name         app-name})]
+          (sync-to-target! (into {} (mapcat extension-dirs) store-paths)
+                           scanned
+                           (app-default-dir app-name)))))))
