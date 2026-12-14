@@ -25,6 +25,7 @@ function makeProxy () {
 export const window = makeProxy()
 export const workspace = makeProxy()
 export const commands = makeProxy()
+export const env = makeProxy()
 export const Uri = makeProxy()
 export const StatusBarAlignment = { Left: 1, Right: 2 }
 export function EventEmitter () { return makeProxy() }

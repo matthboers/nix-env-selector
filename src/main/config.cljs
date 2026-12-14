@@ -30,6 +30,7 @@
                     :nix-shell-path   (read-rendered vscode-config :nix-env-selector/nix-shell-path workspace-root)
                     :use-flakes?      (workspace/config-get vscode-config :nix-env-selector/use-flakes)
                     :flake-shell      (not-empty (workspace/config-get vscode-config :nix-env-selector/flake-shell))
+                    :flake-extensions-attr (not-empty (workspace/config-get vscode-config :nix-env-selector/flake-extensions-attr))
                     :patch-terminals? (workspace/config-get vscode-config :nix-env-selector/patch-terminals)
                     :log-level        (or (workspace/config-get vscode-config :nix-env-selector/log-level) "info")})))
 

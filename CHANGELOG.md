@@ -2,6 +2,14 @@
 
 All notable changes to the extension will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Flake-driven VS Code extensions: in flake mode, the extension now builds the flake output named by `nixEnvSelector.flakeExtensionsAttr` (default `vscode-extensions`) with `nix build --json --no-link` and links each `share/vscode/extensions/*` from the built store paths into the VS Code user extensions directory (derived from the extension's own install location, so remote `~/.vscode-server` setups work too). Only nix-store symlinks are managed — marketplace-installed extensions and stale nix symlinks from previous flake revisions are handled safely (skipped/removed). Runs on startup and after every environment sync, plus a new `Nix-Env: Sync VS Code extensions from flake` command; a window reload is offered when extensions changed. Example flake output: `packages.vscode-extensions = pkgs.symlinkJoin { name = "my-extensions"; paths = with pkgs.vscode-extensions; [ haskell.haskell ]; };`
+- Dev harness: `hack/test.sh` (cljs unit tests) and `hack/dev-vscode.sh` (compile + open a VS Code Extension Development Host with the plugin and a test workspace) for fast iteration; both are reproducible nix-shell shebang scripts pinned to the same nixpkgs rev as `../adventofcode2026/flake.lock`
+- Extension sync is now non-destructive and location-aware: marketplace-installed extensions (real directories) and VS Code's `extensions.json` are never modified, only nix-store symlinks are managed, and the target extensions dir resolves via `$NIX_ENV_SELECTOR_EXTENSIONS_DIR`, remote session install location (`~/.vscode-server/extensions`), or the app default (`~/.vscode-oss/extensions` for VSCodium)
+
 ## [1.3.2]
 
 ### Fixed

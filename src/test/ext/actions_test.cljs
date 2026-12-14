@@ -1,5 +1,6 @@
 (ns ext.actions-test
   (:require [cljs.test :refer-macros [deftest testing is are]]
+            [config :refer [config]]
             [ext.actions :as a]
             [ext.lang :refer [lang]]))
 
@@ -95,7 +96,15 @@
     (let [header (-> (#'a/info-items {:type :flake :path "/r/flake.nix"})
                      first :label)]
       (is (re-find (re-pattern (:info-source-flake L)) header))
-      (is (re-find #"/r/flake\.nix" header)))))
+      (is (re-find #"/r/flake\.nix" header))))
+
+  (testing "flake source with flakeExtensionsAttr set also offers sync-extensions"
+    (swap! config assoc :flake-extensions-attr "vscode-extensions")
+    (try
+      (is (= ["action/sync" "action/sync-extensions" "action/select" "action/disable" "action/show-logs"]
+             (ids (#'a/info-items {:type :flake :path "/r/flake.nix"}))))
+      (finally
+        (swap! config dissoc :flake-extensions-attr)))))
 
 ;; ---------------------------------------------------------------------------
 ;; shell-pick-items

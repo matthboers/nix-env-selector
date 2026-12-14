@@ -1,9 +1,12 @@
 (ns ext.lang)
 
 (def ^:private lang-eng
-  {:notification {:env-applied   "Applied. Reload your window to activate the environment"
-                  :env-available "The nix environment is available in your workspace"
-                  :env-error     "Nix Env Selector: Failed to apply environment. See output channel for details."}
+  {:notification {:env-applied      "Applied. Reload your window to activate the environment"
+                  :env-available    "The nix environment is available in your workspace"
+                  :env-error        "Nix Env Selector: Failed to apply environment. See output channel for details."
+                  :ext-applied      "VS Code extensions synced from the flake. Reload your window to activate them"
+                  :ext-up-to-date   "VS Code extensions from the flake are already up to date"
+                  :ext-sync-error   "Nix Env Selector: Failed to sync VS Code extensions. See output channel for details."}
    :label        {:env-loading               "$(loading~spin) Applying environment..."
                   :env-selected              "$(beaker) Environment: %ENV_NAME%"
                   :env-custom                "custom"
@@ -46,6 +49,7 @@
                   :flake-shell-none          "No devShells found in flake"
                   :flake-shell-list-failed   "Failed to list flake devShells. See output channel for details."
                   :action-sync               "$(sync) Sync environment"
+                  :action-sync-extensions    "$(extensions) Sync VS Code extensions from flake"
                   :action-select             "$(list-flat) Select a different environment"
                   :action-disable            "$(circle-slash) Disable Nix environment"
                   :action-show-logs          "$(output) Show output channel"}})

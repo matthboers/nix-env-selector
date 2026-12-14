@@ -38,7 +38,8 @@
             (if (:patch-terminals? @config)
               (do (apply-env-collection! ctx env-vars)
                   (logger/info (str "Applied " (count env-vars) " variables to extension host and terminal collection")))
-              (logger/info (str "Applied " (count env-vars) " variables to extension host (terminal patching disabled)"))))
+              (logger/info (str "Applied " (count env-vars) " variables to extension host (terminal patching disabled)")))
+            (act/sync-flake-extensions! ctx true))
           (->> status-bar
                (status/show {:text    (render-env-status lang (:nix-file @config))
                              :command :nix-env-selector/show-actions
@@ -57,6 +58,7 @@
       ;; register user commands
       (subscribe ctx (cmd/create :nix-env-selector/select-env (act/select-nix-environment status-bar ctx)))
       (subscribe ctx (cmd/create :nix-env-selector/hit-env (act/hit-nix-environment status-bar ctx)))
+      (subscribe ctx (cmd/create :nix-env-selector/sync-extensions (act/sync-extensions-command ctx)))
       (subscribe ctx (cmd/create :nix-env-selector/show-actions (act/show-actions status-bar ctx)))
       (subscribe ctx (cmd/create :nix-env-selector/disable (act/disable-nix-environment-command status-bar ctx)))
       (subscribe ctx (cmd/create :nix-env-selector/show-logs (act/show-logs-command))))))

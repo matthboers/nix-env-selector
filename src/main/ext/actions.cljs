@@ -5,11 +5,13 @@
             [config :refer [config get-vscode-config]]
             [vscode.window :as w]
             [vscode.command :as cmd]
+            [vscode.env :as vscode-env]
             [vscode.workspace :as workspace]
             [vscode.status-bar :as status-bar]
             [vscode.context :as vscode-ctx]
             [ext.lang :as l]
             [ext.nix-env :as env]
+            [ext.vscode-ext :as vext]
             [promesa.core :as p]
             [utils.logger :as logger]
             [utils.helpers :refer [unrender-workspace]]))
@@ -48,12 +50,13 @@
                                                                  false)))
               dialog)))
 
-(defn show-reload-dialog []
-  (let [reload-label   (-> l/lang :label :reload)
-        reload-message (-> l/lang :notification :env-applied)]
-    (p/mapcat #(when (= reload-label %1)
-                 (cmd/execute-raw "workbench.action.reloadWindow"))
-              (w/show-notification reload-message [reload-label]))))
+(defn show-reload-dialog
+  ([] (show-reload-dialog (-> l/lang :notification :env-applied)))
+  ([reload-message]
+   (let [reload-label (-> l/lang :label :reload)]
+     (p/mapcat #(when (= reload-label %1)
+                  (cmd/execute-raw "workbench.action.reloadWindow"))
+               (w/show-notification reload-message [reload-label])))))
 
 (defn- handle-error [message]
   (fn [e]
@@ -104,15 +107,18 @@
       :else nil)))
 
 (defn- info-items [src]
-  (let [t       (:label l/lang)
-        active? (not= :none (:type src))
-        header  (cond-> (str (:info-source t) ": " (source-type-label src))
-                  (source-detail src) (str " · " (source-detail src)))]
+  (let [t          (:label l/lang)
+        active?    (not= :none (:type src))
+        flake-ext? (and (= :flake (:type src))
+                        (not-empty (:flake-extensions-attr @config)))
+        header     (cond-> (str (:info-source t) ": " (source-type-label src))
+                     (source-detail src) (str " · " (source-detail src)))]
     (cond-> [{:kind -1 :label header}]
-      active? (conj {:id "action/sync"      :label (:action-sync t)})
-      true    (conj {:id "action/select"    :label (:action-select t)})
-      active? (conj {:id "action/disable"   :label (:action-disable t)})
-      true    (conj {:id "action/show-logs" :label (:action-show-logs t)}))))
+      active?    (conj {:id "action/sync"           :label (:action-sync t)})
+      flake-ext? (conj {:id "action/sync-extensions" :label (:action-sync-extensions t)})
+      true       (conj {:id "action/select"         :label (:action-select t)})
+      active?    (conj {:id "action/disable"        :label (:action-disable t)})
+      true       (conj {:id "action/show-logs"      :label (:action-show-logs t)}))))
 
 (defn- on-off [t flag?]
   (if flag?
@@ -298,6 +304,44 @@
                  (p/map :id)))))))
 
 ;; ---------------------------------------------------------------------------
+;; Flake VS Code extensions
+;; ---------------------------------------------------------------------------
+
+(defn sync-flake-extensions!
+  "Build the flake output named by `flake-extensions-attr` and link the
+  extensions into the VS Code user extensions dir. Only runs in flake mode.
+  When notify? is true and something changed, prompts to reload the window.
+  Returns the sync summary map, or nil when not applicable or failed."
+  [ctx notify?]
+  (let [cfg @config]
+    (if (and (:use-flakes? cfg)
+             (not-empty (:nix-file cfg))
+             (not-empty (:flake-extensions-attr cfg)))
+      (let [summary (try
+                      (vext/sync-flake-extensions
+                       {:nix-bin        (:nix-shell-path cfg)
+                        :dir            (dirname (:nix-file cfg))
+                        :attr           (:flake-extensions-attr cfg)
+                        :extensions-dir (vext/extensions-dir
+                                         {:extension-path   (.-extensionPath ctx)
+                                          :extension-scheme (.. ctx -extensionUri -scheme)
+                                          :app-name         vscode-env/app-name})})
+                      (catch :default e
+                        (logger/error "Failed to sync flake VS Code extensions" e)
+                        (w/show-error-notification (-> l/lang :notification :ext-sync-error))
+                        nil))]
+        (when (and notify? summary)
+          (let [n (+ (count (:added summary))
+                     (count (:updated summary))
+                     (count (:removed summary)))]
+            (if (pos? n)
+              (show-reload-dialog (-> l/lang :notification :ext-applied))
+              (w/show-notification (-> l/lang :notification :ext-up-to-date) []))))
+        summary)
+      (do (logger/info "Flake extension sync not applicable (flake mode off or flakeExtensionsAttr empty)")
+          nil))))
+
+;; ---------------------------------------------------------------------------
 ;; Env-loading pipeline
 ;; ---------------------------------------------------------------------------
 
@@ -329,6 +373,7 @@
                       (do (vscode-ctx/apply-env-collection! ctx env-vars)
                           (logger/info (str "Applied " (count env-vars) " variables to extension host and terminal collection")))
                       (logger/info (str "Applied " (count env-vars) " variables to extension host (terminal patching disabled)")))
+                    (sync-flake-extensions! ctx false)
                     :ok)))
          (p/map (fn [result]
                   (when result
@@ -354,10 +399,11 @@
                               (info-items rendered-src))
            (p/map (fn [picked]
                     (case (:id picked)
-                      "action/sync"        (cmd/execute :nix-env-selector/hit-env)
-                      "action/select"      (cmd/execute :nix-env-selector/select-env)
-                      "action/disable"     (disable-nix-environment status ctx)
-                      "action/show-logs"   (logger/show-channel!)
+                      "action/sync"           (cmd/execute :nix-env-selector/hit-env)
+                      "action/sync-extensions" (sync-flake-extensions! ctx true)
+                      "action/select"         (cmd/execute :nix-env-selector/select-env)
+                      "action/disable"        (disable-nix-environment status ctx)
+                      "action/show-logs"      (logger/show-channel!)
                       nil)))
            (p/error (handle-error "Show actions failed"))))))
 
@@ -365,6 +411,11 @@
   (fn []
     (logger/info "Running action: Refresh environment")
     (load-env (nix-env-options (:nix-file @config)) status ctx)))
+
+(defn sync-extensions-command [ctx]
+  (fn []
+    (logger/info "Running action: Sync flake VS Code extensions")
+    (sync-flake-extensions! ctx true)))
 
 (defn- apply-flake-flow [status ctx flake-path]
   (->> (pick-flake-shell (dirname flake-path))

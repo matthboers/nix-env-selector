@@ -108,8 +108,72 @@ file (located in the root of the workspace). Here are the configuration settings
 | `nixEnvSelector.nixShellPath`  | null    | Custom path to the nix-shell executable                                      |
 | `nixEnvSelector.useFlakes`     | false   | Enable support for `flake.nix`                                               |
 | `nixEnvSelector.suggestion`    | true    | Show a proposal to select an environment when a `.nix` file is detected      |
+| `nixEnvSelector.flakeExtensionsAttr` | `vscode-extensions` | Flake output with VS Code extensions to install (see below). Empty string disables |
 | `nixEnvSelector.logLevel`      | `info`  | Output channel verbosity: `debug` \| `info` \| `warn` \| `error`            |
 
+### VS Code extensions from the flake
+
+In flake mode the extension can also install VS Code extensions declared in
+your flake, so a non-FHS VS Code picks them up on window reload. Point
+`nixEnvSelector.flakeExtensionsAttr` (default `vscode-extensions`) at a flake
+output that is a package containing `share/vscode/extensions/*` — typically a
+`symlinkJoin` of `pkgs.vscode-extensions` entries:
+
+```nix
+{
+  outputs = { self, nixpkgs, flake-utils }:
+    flake-utils.lib.eachDefaultSystem (system:
+      let pkgs = nixpkgs.legacyPackages.${system};
+      in {
+        packages.vscode-extensions = pkgs.symlinkJoin {
+          name = "my-vscode-extensions";
+          paths = with pkgs.vscode-extensions; [
+            haskell.haskell
+            justusadam.language-haskell
+          ];
+        };
+        devShells.default = pkgs.mkShell { };
+      });
+}
+```
+
+On startup and after every environment sync the extension runs
+`nix build --json --no-link <flake>#vscode-extensions` and links each built
+`share/vscode/extensions/<id>` into the VS Code user extensions directory.
+Only nix-store symlinks are managed; extensions you installed from the
+marketplace (real directories) and VS Code's own `extensions.json` are never
+touched, and stale nix symlinks from older flake revisions are removed. You can
+also trigger it manually with the `Nix-Env: Sync VS Code extensions from flake`
+command. A window reload is required for VS Code to activate the new extensions.
+
+The target directory is resolved as follows: `$NIX_ENV_SELECTOR_EXTENSIONS_DIR`
+if set, else the extension's own install location in remote sessions
+(`~/.vscode-server/extensions`), else the app default (`~/.vscode-oss/extensions`
+for VSCodium, `~/.vscode/extensions` otherwise).
+
+
+## Development
+
+The two helper scripts are reproducible nix-shell shebang scripts
+(`#!/usr/bin/env nix-shell` with a pinned nixpkgs, same rev as
+`../adventofcode2026/flake.lock`), so they bring their own node 22 + JDK 17
+toolchain:
+
+```bash
+./hack/test.sh        # npm ci (if needed) + cljs unit tests (shadow-cljs :node-test)
+./hack/dev-vscode.sh  # compile the extension and open a VS Code Extension
+                      # Development Host with the plugin loaded and a test
+                      # workspace (default: ../adventofcode2026) open
+```
+
+`./hack/dev-vscode.sh [WORKSPACE]` launches with
+`--extensionDevelopmentPath=<repo> --disable-extensions <WORKSPACE>`. Set
+`CODE_BIN=/path/to/code` to use a specific VS Code binary (default: `codium`/`code`
+on PATH, else `vscodium` from nixpkgs). With `WATCH=1` it keeps `npm run watch`
+running in the background — after each change, run `Developer: Reload Window` in
+the dev host to load the rebuilt `dist/index.js`. The test workspace needs
+`nixEnvSelector.nixFile` + `nixEnvSelector.useFlakes` in its `.vscode/settings.json`
+for the plugin to apply the flake.
 
 ## Supported Platforms
 
